@@ -1,0 +1,6 @@
+__pycache__/
+report_files/
+report.html
+.quarto/
+_pub/
+preview.html

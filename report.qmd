@@ -1,0 +1,544 @@
+---
+title: "How high can the water get?"
+subtitle: "Flood planning for 14 Danish harbours with **honest error bars**: how big a 1-in-100-year storm surge really is, how sure we can be, and what a rising sea does to it."
+description: "Interactive Bayesian storm-surge analysis of 28 years of DMI tide-gauge data, with live what-if questions."
+format:
+  html:
+    toc: true
+    toc-title: "On this page"
+    css: styles.css
+    page-layout: article
+execute:
+  echo: false
+---
+
+```{ojs}
+//| output: false
+W = FileAttachment("results/web.json").json()
+C = FileAttachment("results/check.json").json()
+S = W.stations
+sIdx = new Map(S.map((s, i) => [s.id, i]))
+// posterior draws of one station as an array of {mu0, trend, sigma, xi}
+drawsOf = (fit, id) => {
+  const D = W.draws[fit], i = sIdx.get(id)
+  return D.mu0[i].map((_, j) => ({mu0: D.mu0[i][j], trend: D.trend[i][j], sigma: D.sigma[i][j], xi: D.xi[i][j]}))
+}
+loc = (d, year, rise) => d.mu0 + d.trend * (year - W.ref) + rise
+// level reached on average once every T years (GEV quantile)
+rl = (d, T, year = W.now, rise = 0) => {
+  const y = -Math.log(1 - 1 / T)
+  return loc(d, year, rise) + (Math.abs(d.xi) < 1e-6 ? -d.sigma * Math.log(y) : d.sigma / d.xi * (Math.pow(y, -d.xi) - 1))
+}
+// probability that one storm season's maximum exceeds x
+pex = (d, x, year = W.now, rise = 0) => {
+  const z = (x - loc(d, year, rise)) / d.sigma
+  if (Math.abs(d.xi) < 1e-6) return 1 - Math.exp(-Math.exp(-z))
+  const t = 1 + d.xi * z
+  if (t <= 0) return d.xi < 0 ? 0 : 1   // beyond the physical ceiling (xi < 0)
+  return 1 - Math.exp(-Math.pow(t, -1 / d.xi))
+}
+// probability of at least one season above x within n seasons
+pAny = (d, x, n, rise = 0) => { let s = 1; for (let k = 0; k < n; k++) s *= 1 - pex(d, x, W.now + k, rise); return 1 - s }
+q = (a, p) => d3.quantile(a, p)
+ci = a => ({lo: q(a, 0.05), mid: q(a, 0.5), hi: q(a, 0.95)})
+Ts = d3.range(0, 61).map(i => Math.pow(10, Math.log10(1.2) + i * (3 - Math.log10(1.2)) / 60))
+curve = (ds, year = W.now, rise = 0) => Ts.map(T => ({T, ...ci(ds.map(d => rl(d, T, year, rise)))}))
+yrs = x => x > 9999 ? "over 10,000 years" : `${d3.format(",.0f")(x)} years`
+cm = x => `${d3.format(".0f")(x)} cm`
+pct = d3.format(".0%")
+season = y => `${y}/${String((y + 1) % 100).padStart(2, "0")}`
+obsPoints = obs => { const v = d3.sort(obs.map(o => o[1])), n = v.length; return v.map((x, k) => ({T: (n + 1) / (n - k), v: x})) }
+navy = "#1f4e79"
+red = "#c0392b"
+amber = "#c98a00"
+grey = "#9aa5b1"
+```
+
+::: {.hero-stats}
+::: {.stat}
+```{ojs}
+heroRise = d3.median(S.map(s => { const ds = drawsOf("main", s.id); return 100 / q(ds.map(d => 1 / pex(d, rl(d, 100), W.now, 20)), 0.5) }))
+html`<span class="big">${heroRise.toFixed(0)}× as often</span>Today's 1-in-100-year flood, after just 20 cm of sea-level rise (median of the 14 harbours)`
+```
+:::
+::: {.stat}
+```{ojs}
+heroOct = { const o = W.oct2023.find(o => o.station === "31573"); return q(drawsOf("pre2023", o.station).map(d => 1 / pex(d, o.level, 2023)), 0.5) }
+html`<span class="big">1 in ${heroOct.toFixed(0)} years</span>How rare the record October 2023 storm looked at Rødbyhavn <i>the day before</i> it hit. Rare, not impossible.`
+```
+:::
+::: {.stat}
+```{ojs}
+html`<span class="big">${C.beaten_10y.observed} vs ${C.beaten_10y.expected}</span>Times the predicted 10-year level was beaten in ${C.n_test} station-seasons the model had never seen, against times expected.`
+```
+:::
+:::
+
+::: {.assumptions}
+[**Your harbour and your scenario.** Every chart and answer below follows these two choices.]{.bar-title}
+
+```{ojs}
+viewof harbour = Inputs.select(S.map(s => s.name), {value: "Copenhagen", label: "Harbour"})
+viewof rise = Inputs.range([0, 100], {value: 0, step: 5, label: "Extra sea level (cm)"})
+H = S.find(s => s.name === harbour)
+DH = drawsOf("main", H.id)
+html`<div class="be"><b>${H.name}</b> (${H.coast}) · ${H.obs.length} storm seasons · highest on record: <b>${cm(d3.max(H.obs, o => o[1]))}</b>${rise ? ` · scenario: <b>+${rise} cm</b>` : ""}</div>`
+```
+:::
+
+## The problem every flood plan has
+
+Barriers, pumps, sandbags and standby crews are sized for storms that come **once in decades**. Thirty years of tide-gauge records hold only a handful of really bad ones. So the number every plan rests on, *"the 100-year water level"*, is an extrapolation. It is usually reported as one height, and that hides how unsure it is.
+
+The real questions are about probabilities:
+
+- *How high is the water we must plan for, and how sure are we?*
+- *What happens to that flood when the sea rises another 20 or 50 cm?*
+- *What is the chance our protection is overtopped in the next 10 years?*
+- *Is "the worst we have ever seen" a safe planning level?*
+
+```{ojs}
+md`This page answers them for **14 Danish harbours**, from the Skagerrak to Bornholm, using **${W.n_obs} storm seasons** of open tide-gauge data from the Danish Meteorological Institute (DMI). Everything below is live: **pick your harbour and a sea-level scenario in the yellow bar, move the sliders, and every answer is recomputed in your browser** from the fitted Bayesian model.`
+```
+
+## How the model thinks
+
+A classical analysis fits one curve and reads off one number. A Bayesian model keeps **every curve that fits both the data and what experts already know**, weighted by how plausible it is. Ask it for the 100-year water level and you get a range, with a probability for every height. That is what makes it a decision tool.
+
+```{mermaid}
+%%| fig-width: 7.5
+flowchart LR
+  H["<b>Human knowledge</b><br/>land is rising in the north<br/>surges are physically limited<br/>harbours are related"] --> M
+  D["<b>Data</b><br/>DMI tide gauges<br/>14 harbours, 1997–2025<br/>highest water each storm season"] --> M
+  M(("<b>Bayesian<br/>extreme-value<br/>model</b>")) --> P["<b>Answers with uncertainty</b><br/>flood heights and their<br/>probabilities, per harbour"]
+  P --> Q["<b>What-if questions</b><br/>change the scenario,<br/>see the consequence"]
+```
+
+### The anatomy of a storm season
+
+Each harbour gets an **extreme-value distribution** for the highest water of a storm season. Three numbers shape it. Try them: the starting values are the model's estimates for the harbour in the yellow bar.
+
+```{ojs}
+viewof gMu = Inputs.range([50, 400], {value: Math.round(d3.median(DH, d => loc(d, W.now, 0))), step: 1, label: "Typical level μ (cm)"})
+viewof gSig = Inputs.range([5, 80], {value: Math.round(d3.median(DH, d => d.sigma)), step: 1, label: "Spread σ (cm)"})
+viewof gXi = Inputs.range([-0.4, 0.3], {value: +d3.median(DH, d => d.xi).toFixed(2), step: 0.01, label: "Tail shape ξ"})
+```
+
+```{ojs}
+gd = ({mu0: gMu, trend: 0, sigma: gSig, xi: gXi})
+gX = d3.range(gMu - 3 * gSig, gMu + 9 * gSig, gSig / 25)
+gDens = gX.map(x => {
+  const z = (x - gMu) / gSig, t = 1 + gXi * z
+  if (t <= 0) return {x, y: 0}
+  const tt = Math.abs(gXi) < 1e-6 ? Math.exp(-z) : Math.pow(t, -1 / gXi)
+  return {x, y: tt ** (gXi + 1) * Math.exp(-tt) / gSig}
+})
+g10 = rl(gd, 10, W.ref)
+g100 = rl(gd, 100, W.ref)
+gCeil = gXi < 0 ? gMu - gSig / gXi : null
+showCeil = gCeil !== null && gCeil < gX.at(-1)
+Plot.plot({
+  height: 230, marginLeft: 10,
+  x: {label: "Highest water level of a storm season (cm above DVR90) →"},
+  y: {axis: null},
+  marks: [
+    Plot.areaY(gDens, {x: "x", y: "y", fill: navy, fillOpacity: 0.15}),
+    Plot.line(gDens, {x: "x", y: "y", stroke: navy, strokeWidth: 2}),
+    Plot.ruleX([g10], {stroke: amber, strokeDasharray: "4,3"}),
+    Plot.text([g10], {x: d => d, frameAnchor: "top", text: () => "10-year", fill: amber, dx: 4, textAnchor: "start"}),
+    Plot.ruleX([g100], {stroke: red, strokeDasharray: "4,3"}),
+    Plot.text([g100], {x: d => d, frameAnchor: "top", dy: 14, text: () => "100-year", fill: red, dx: 4, textAnchor: "start"}),
+    showCeil ? Plot.ruleX([gCeil], {stroke: "#333"}) : null,
+    showCeil ? Plot.text([gCeil], {x: d => d, frameAnchor: "top", dy: 28, text: () => "ceiling", dx: 4, textAnchor: "start"}) : null
+  ]
+})
+```
+
+```{ojs}
+md`**μ** sets where an ordinary storm season ends up. **σ** sets how much seasons differ. **ξ** controls the rare events: below zero the water has a **physical ceiling**${gCeil ? ` (here ${cm(gCeil)})` : ""}, above zero the tail is open-ended. With these values the 100-year level is **${cm(g100)}**. Change ξ by just 0.1 and watch it move: the tail shape is the most important, and most uncertain, number in flood planning. Across Danish harbours the data put ξ at about **${d3.median(S.flatMap(s => drawsOf("main", s.id).map(d => d.xi))).toFixed(2)}**: Danish storm surges are bounded.`
+```
+
+### Human knowledge in the model
+
+Before seeing a single measurement, a coastal engineer already knows a lot. The model takes that knowledge in **openly, as priors** that anyone can read, question and change:
+
+| What experts know | How it enters the model |
+|---|---|
+| Northern Denmark is still **rising after the last ice age**; the south is not | The sea-level trend at each harbour starts at 3.2 mm/year of sea-level rise **minus local land uplift** (0.6 mm/year at Esbjerg, 2.1 mm/year at Frederikshavn) |
+| Storm surges are **physically limited** by wind, fetch and water depth | The tail shape starts near zero, leaving no room for wildly heavy tails |
+| Harbours on the same seas **behave alike, but not identically** | Spread and tail shape are *partially pooled*: each harbour has its own, pulled towards the group |
+| Storm-season maxima are typically **1–2.5 m above DVR90** (up to 4 m on the Wadden Sea) | A broad starting range for the typical level |
+
+The data then confirm or correct each of these. Storm maxima alone are far too noisy to show a 2 mm/year land uplift. Without the expert prior, the model would give Hirtshals the same sea-level trend as Gedser, and overstate its future floods.
+
+### Partial pooling at work: a harbour with a short record
+
+What if a gauge is new, with only a few years of data? Here we pretend Copenhagen's gauge has only recorded its **most recent seasons**, and refit the model. The grey bar is what Copenhagen's own data says alone; the blue bar is the model when Copenhagen may **borrow strength** from the 13 other harbours. The black bar is the answer from Copenhagen's full record.
+
+```{ojs}
+viewof poolN = Inputs.radio(W.pool.N, {value: 5, label: "Seasons of data"})
+```
+
+```{ojs}
+poolRL = ds => ci(ds.mu0.map((_, j) => rl({mu0: ds.mu0[j], trend: ds.trend[j], sigma: ds.sigma[j], xi: ds.xi[j]}, 100)))
+poolStation = S[sIdx.get(W.pool.station)]
+poolFull = ci(drawsOf("main", W.pool.station).map(d => rl(d, 100)))
+poolRows = [
+  {name: `${W.pool.name}'s own ${poolN} seasons alone`, ...poolRL(W.pool.alone[poolN]), c: grey},
+  {name: `${poolN} seasons + 13 other harbours`, ...poolRL(W.pool.pooled[poolN]), c: navy},
+  {name: `Full record (${poolStation.obs.length} seasons)`, ...poolFull, c: "#333"}
+]
+Plot.plot({
+  height: 170, marginLeft: 220,
+  x: {label: "100-year water level in 2026 (cm) →", grid: true, domain: [120, Math.min(450, d3.max(poolRows, d => d.hi) + 10)]},
+  y: {label: null, domain: poolRows.map(d => d.name)},
+  marks: [
+    Plot.link(poolRows, {x1: "lo", x2: "hi", y1: "name", y2: "name", stroke: "c", strokeWidth: 8, strokeLinecap: "round", strokeOpacity: 0.55}),
+    Plot.dot(poolRows, {x: "mid", y: "name", fill: "c", r: 5}),
+    Plot.ruleX([poolFull.lo, poolFull.hi], {stroke: "#333", strokeDasharray: "3,3", strokeOpacity: 0.4})
+  ]
+})
+```
+
+```{ojs}
+md`With only **${poolN} seasons**, Copenhagen's data alone put the 100-year level anywhere from **${cm(poolRows[0].lo)} to ${cm(poolRows[0].hi)}**: far too wide to size a barrier. Borrowing from the other harbours narrows it to **${cm(poolRows[1].lo)}–${cm(poolRows[1].hi)}**, already close to the full-record answer (${cm(poolFull.lo)}–${cm(poolFull.hi)}). **A new gauge, or a town without one, gets a usable answer on day one**, and it sharpens as its own data arrive.`
+```
+
+### A human in the loop: cleaning the data
+
+DMI's automatic data contains sensor faults: **886 cm** on Bornholm (April 2021), **852 cm** at Aarhus (June 2013), **832 cm** at Esbjerg (September 2023). A black-box model would read them as storms of the century. We wrote down three rules a coastal engineer would apply, and listed every exclusion with its reason:
+
+1. a real storm peak **rises and falls smoothly**: no jumps of more than 30 cm in 10 minutes;
+2. a season counts only with **75% of its measurements**;
+3. an **unusually high** value must also appear at a **neighbouring gauge**, because real surges are regional.
+
+```{ojs}
+rejH = W.rejected.filter(r => r.station === H.id)
+Plot.plot({
+  height: 220, marginLeft: 50, grid: true,
+  x: {label: "Storm season →", tickFormat: d => `${d}`},
+  y: {label: "↑ Highest water (cm)"},
+  marks: [
+    Plot.dot(H.obs, {x: d => d[0], y: d => d[1], fill: navy, r: 4, tip: true, title: d => `${season(d[0])}: ${d[1]} cm`}),
+    Plot.dot(rejH, {x: "season", y: "v", symbol: "times", stroke: red, r: 6, strokeWidth: 2, tip: true, title: d => `${season(d.season)}: ${d.v} cm, removed (no neighbouring gauge saw a storm)`})
+  ]
+})
+```
+
+```{ojs}
+md`**${H.name}**: blue dots are the ${H.obs.length} storm-season maxima used. ${rejH.length ? `Red crosses are values removed by rule 3: ${rejH.map(r => `${cm(r.v)} in ${season(r.season)}`).join(", ")}.` : `No values were removed here by rule 3; try Rødbyhavn, Fynshav or Tejn.`} Across all harbours, rule 3 changed ${new Set(W.rejected.map(r => r.station + r.season)).size} seasons.`
+```
+
+### Can we trust it?
+
+We refitted the model on seasons up to 2014/15 only, then counted how often the next ten seasons, which it had never seen, beat the levels it predicted. A well-calibrated model is beaten about as often as it says it will be.
+
+```{ojs}
+calRows = [2, 10, 50].flatMap(T => [
+  {level: `${T}-year level`, kind: "Expected", n: C[`beaten_${T}y`].expected},
+  {level: `${T}-year level`, kind: "Observed", n: C[`beaten_${T}y`].observed}])
+Plot.plot({
+  height: 210, marginLeft: 70, marginRight: 30,
+  x: {label: `Times beaten, out of ${C.n_test} unseen station-seasons →`, grid: true},
+  y: {label: null, axis: null},
+  fy: {label: null},
+  color: {legend: true, domain: ["Expected", "Observed"], range: [grey, navy]},
+  marks: [Plot.barX(calRows, {x: "n", y: "kind", fy: "level", fill: "kind"}),
+          Plot.text(calRows, {x: "n", y: "kind", fy: "level", text: d => d.n, dx: 14})]
+})
+```
+
+::: {.callout-note collapse="true"}
+## For the statisticians: the full model
+
+The highest water $y_{h,t}$ at harbour $h$ in storm season $t$ (1 July–30 June) follows a generalised extreme-value distribution
+
+$$
+y_{h,t} \sim \operatorname{GEV}\big(\mu_h + \beta_h\,(t - 2000),\; \sigma_h,\; \xi_h\big)
+$$
+
+with
+
+- **location** $\mu_h \sim \mathcal N(150, 75)$ cm;
+- **trend** $\beta_h = 0.32 - u(\text{lat}_h) + \delta + \tau_\beta z_h$ cm/yr, where $u$ is land uplift interpolated by latitude (0.061 cm/yr at Esbjerg to 0.208 at Frederikshavn), $\delta \sim \mathcal N(0, 0.1)$, $\tau_\beta \sim \text{Half-}\mathcal N(0.1)$, $z_h \sim \mathcal N(0,1)$;
+- **spread** $\log\sigma_h \sim \mathcal N(m_\sigma, \tau_\sigma)$, $m_\sigma \sim \mathcal N(\log 25, 0.5)$, $\tau_\sigma \sim \text{Half-}\mathcal N(0.3)$;
+- **tail** $\xi_h \sim \mathcal N(m_\xi, \tau_\xi)$, $m_\xi \sim \mathcal N(0, 0.1)$, $\tau_\xi \sim \text{Half-}\mathcal N(0.05)$.
+
+All hierarchical terms are non-centred. Fitted in PyMC with NUTS, 4 chains × 1,000 draws; diagnostics below. The divergent transitions occur near the distribution's upper bound, not in the hierarchy. The page uses 300 posterior draws. The pooling demo refits the model on truncated Copenhagen records; the October 2023 question refits it on seasons up to 2022/23; the expert views refit it with the tail prior centred on −0.1 or +0.1 (sd 0.05).
+
+```{ojs}
+md`R̂ ≤ ${W.diagnostics.max_rhat.toFixed(3)}, effective sample size ≥ ${d3.format(",.0f")(W.diagnostics.min_ess_bulk)}, ${W.diagnostics.divergences} divergent transitions of 4,000 (${d3.format(".1%")(W.diagnostics.divergences / 4000)}).`
+```
+:::
+
+## Six what-if questions
+
+Each question is a decision a municipality, harbour or emergency service actually faces. Every answer is recomputed from 300 draws of the model, so **the ranges are real uncertainty, not decoration**. Ranges are 90% intervals.
+
+### 1. How high is the flood we must plan for?
+
+Choose how rare a flood to plan for. The blue band is everything the model finds plausible today; the dots are the storm seasons actually measured at this harbour. Set a sea-level scenario in the yellow bar to add the red band.
+
+```{ojs}
+viewof T1 = Inputs.radio([10, 20, 50, 100, 200, 500, 1000], {value: 100, label: "Plan for a 1-in-… year flood"})
+```
+
+```{ojs}
+c1 = curve(DH)
+c1r = curve(DH, W.now, rise)
+a1 = ci(DH.map(d => rl(d, T1)))
+a1r = ci(DH.map(d => rl(d, T1, W.now, rise)))
+Plot.plot({
+  height: 320, marginLeft: 55, grid: true,
+  x: {type: "log", label: "Return period (years) →", tickFormat: ",", domain: [1, 1000]},
+  y: {label: "↑ Water level (cm above DVR90)"},
+  color: {legend: true, domain: rise ? ["Today (2026)", `+${rise} cm sea level`, "Measured seasons"] : ["Today (2026)", "Measured seasons"], range: rise ? [navy, red, "#333"] : [navy, "#333"]},
+  marks: [
+    Plot.areaY(c1, {x: "T", y1: "lo", y2: "hi", fill: navy, fillOpacity: 0.18}),
+    Plot.line(c1, {x: "T", y: "mid", stroke: navy, strokeWidth: 2}),
+    rise ? Plot.areaY(c1r, {x: "T", y1: "lo", y2: "hi", fill: red, fillOpacity: 0.12}) : null,
+    rise ? Plot.line(c1r, {x: "T", y: "mid", stroke: red, strokeWidth: 2}) : null,
+    Plot.dot(obsPoints(H.obs), {x: "T", y: "v", fill: "#333", r: 2.5}),
+    Plot.ruleX([T1], {stroke: "#555", strokeDasharray: "4,3"}),
+    Plot.dot([a1], {x: () => T1, y: "mid", fill: navy, r: 6, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+html`<div class="qa">${md`At **${H.name}**, the 1-in-${d3.format(",")(T1)}-year water level in 2026 is **${cm(a1.mid)}** (90% range ${cm(a1.lo)}–${cm(a1.hi)}). ${rise ? `With **+${rise} cm** of sea level it becomes **${cm(a1r.mid)}** (${cm(a1r.lo)}–${cm(a1r.hi)}).` : ""} The highest level measured so far is ${cm(d3.max(H.obs, o => o[1]))}. A barrier sized to the middle estimate is too low in **half** of the futures the data allow. Sized to the top of the range, ${cm(rise ? a1r.hi : a1.hi)}, it is too low in only 1 in 20.`}</div>`
+```
+
+### 2. What if the sea rises?
+
+A higher sea doesn't bring new storms. It lets the old ones reach higher. Choose the flood you plan for today and a sea-level rise, and see how often that flood would return. The map shows the same answer for every harbour.
+
+```{ojs}
+viewof T2 = Inputs.radio([20, 50, 100, 200], {value: 100, label: "Today's 1-in-… year flood"})
+viewof r2 = Inputs.range([0, 100], {value: 30, step: 5, label: "Sea-level rise (cm)"})
+```
+
+```{ojs}
+rises = d3.range(0, 101, 5)
+c2 = rises.map(r => ({r, ...ci(DH.map(d => 1 / Math.max(pex(d, rl(d, T2), W.now, r), 1e-9)))}))
+c2now = c2.find(d => d.r === r2)
+Plot.plot({
+  height: 300, marginLeft: 60, grid: true,
+  x: {label: "Extra sea level (cm) →"},
+  y: {type: "log", label: "↑ This flood returns every … years", tickFormat: ",", domain: [1, T2 * 3]},
+  marks: [
+    Plot.areaY(c2, {x: "r", y1: d => Math.max(d.lo, 1), y2: d => Math.min(d.hi, T2 * 3), fill: navy, fillOpacity: 0.18}),
+    Plot.line(c2, {x: "r", y: d => Math.max(d.mid, 1), stroke: navy, strokeWidth: 2}),
+    Plot.dot([c2now], {x: "r", y: d => Math.max(d.mid, 1), fill: red, r: 6, stroke: "white"}),
+    Plot.text([c2now], {x: "r", y: d => Math.max(d.mid, 1), text: d => `every ${d.mid < 1.05 ? "year" : d3.format(".0f")(d.mid) + " years"}`, dy: -14, fontWeight: "bold"})
+  ]
+})
+```
+
+```{ojs}
+every = r => c2.find(d => d.r === r).mid
+html`<div class="qa">${md`At **${H.name}**, today's 1-in-${d3.format(",")(T2)}-year flood would return **every ${c2now.mid < 1.05 ? "year" : yrs(c2now.mid)}** (90% range ${yrs(c2now.lo)} to ${yrs(c2now.hi)}) after **+${r2} cm** of sea-level rise${r2 ? `: **${d3.format(".0f")(T2 / Math.max(c2now.mid, 1))}× as often** as today` : ""}. For comparison, +20 cm brings it to every ${yrs(every(20))}, +50 cm to every ${yrs(every(50))}. Where storms vary little from year to year, as in the inner Danish waters, a few centimetres of sea level count for a lot.`}</div>`
+```
+
+```{ojs}
+//| output: false
+// Denmark outline: Natural Earth 1:50m via world-atlas, extracted to a local file
+dk = FileAttachment("results/denmark.json").json()
+```
+
+```{ojs}
+mapRows = S.map(s => { const ds = drawsOf("main", s.id); return {...s, T: q(ds.map(d => 1 / Math.max(pex(d, rl(d, T2), W.now, r2), 1e-9)), 0.5)} })
+Plot.plot({
+  height: 400, projection: {type: "mercator", domain: dk, inset: 25},
+  color: {type: "log", scheme: "reds", reverse: true, domain: [1, T2], legend: true, label: `Today's ${T2}-year flood returns every … years, after +${r2} cm`, tickFormat: ","},
+  marks: [
+    Plot.geo(dk, {fill: "#eef1f4", stroke: "#b8c2cc"}),
+    Plot.dot(mapRows, {x: "lon", y: "lat", r: 9, fill: d => Math.max(1, Math.min(d.T, T2)), stroke: d => d.id === H.id ? "#000" : "white", strokeWidth: d => d.id === H.id ? 2.5 : 1,
+      tip: true, title: d => `${d.name}: every ${d3.format(",.0f")(d.T)} years`}),
+    Plot.text(mapRows, {x: "lon", y: "lat", text: d => `${d.name.split(" (")[0]}: ${d3.format(",.0f")(d.T)}`, dy: -15, fontSize: 10, fill: "#333", stroke: "white", strokeWidth: 3, paintOrder: "stroke"})
+  ]
+})
+```
+
+### 3. Is our protection high enough?
+
+Enter the height of a quay, a barrier or a critical installation, and how long it must stay dry. The model adds up the risk season by season, including the expected sea-level trend at this harbour and any extra sea level from the yellow bar.
+
+```{ojs}
+//| output: false
+h3lo = Math.round(d3.median(DH, d => rl(d, 2)) / 10) * 10
+h3hi = Math.round(d3.median(DH, d => rl(d, 1000)) / 10) * 10 + 60
+```
+
+```{ojs}
+viewof h3 = Inputs.range([h3lo, h3hi], {value: Math.round(d3.median(DH, d => rl(d, 100)) / 5) * 5, step: 5, label: "Protection height (cm)"})
+viewof n3 = Inputs.range([1, 50], {value: 10, step: 1, label: "Must stay dry for (years)"})
+```
+
+```{ojs}
+hGrid = d3.range(h3lo, h3hi + 1, 5)
+c3 = hGrid.map(x => ({x, ...ci(DH.map(d => pAny(d, x, n3, rise)))}))
+a3 = ci(DH.map(d => pAny(d, h3, n3, rise)))
+need = (r, key) => { const f = c3.find(d => d[key] <= r); return f ? cm(f.x) : `over ${cm(h3hi)}` }
+Plot.plot({
+  height: 300, marginLeft: 55, grid: true,
+  x: {label: "Protection height (cm above DVR90) →"},
+  y: {label: `↑ Chance of overtopping within ${n3} years`, tickFormat: ".0%", domain: [0, 1]},
+  marks: [
+    Plot.areaY(c3, {x: "x", y1: "lo", y2: "hi", fill: navy, fillOpacity: 0.18}),
+    Plot.line(c3, {x: "x", y: "mid", stroke: navy, strokeWidth: 2}),
+    Plot.ruleX([h3], {stroke: red, strokeDasharray: "4,3"}),
+    Plot.dot([a3], {x: () => h3, y: "mid", fill: red, r: 6, stroke: "white"}),
+    Plot.text([a3], {x: () => h3, y: "mid", text: d => pct(d.mid), dx: 10, textAnchor: "start", fontWeight: "bold"})
+  ]
+})
+```
+
+```{ojs}
+html`<div class="qa">${md`A protection at **${cm(h3)}** at ${H.name} has a **${pct(a3.mid)} chance** (90% range ${pct(a3.lo)}–${pct(a3.hi)}) of being overtopped at least once in the next **${n3} years**${rise ? `, with +${rise} cm of sea level` : ""}.
+
+To keep that risk below **10%** it needs about **${need(0.1, "mid")}**; to be 95% sure of it, **${need(0.1, "hi")}**. Below **1%**: about **${need(0.01, "mid")}**. The gap between "about" and "95% sure" is the price of uncertainty, and the planner should see it.`}</div>`
+```
+
+### 4. Is "the worst we have ever seen" a safe planning level?
+
+Many plans are calibrated on the highest water on record. Here is the chance that each harbour sees a **new record** within the period you choose (your harbour in red).
+
+```{ojs}
+viewof n4 = Inputs.range([1, 30], {value: 10, step: 1, label: "Within (years)"})
+```
+
+```{ojs}
+rec4 = S.map(s => {
+  const ds = drawsOf("main", s.id), r = d3.max(s.obs, o => o[1])
+  return {name: s.name, id: s.id, record: r, yr: s.obs.find(o => o[1] === r)[0], ...ci(ds.map(d => pAny(d, r, n4, rise)))}
+}).sort((a, b) => b.mid - a.mid)
+Plot.plot({
+  height: 400, marginLeft: 150,
+  x: {label: `Chance of a new record within ${n4} years →`, tickFormat: ".0%", domain: [0, 1], grid: true},
+  y: {label: null, domain: rec4.map(d => d.name)},
+  marks: [
+    Plot.ruleX([0.5], {stroke: "#aaa", strokeDasharray: "3,3"}),
+    Plot.link(rec4, {x1: "lo", x2: "hi", y1: "name", y2: "name", stroke: d => d.id === H.id ? red : navy, strokeWidth: 3, strokeOpacity: 0.6}),
+    Plot.dot(rec4, {x: "mid", y: "name", fill: d => d.id === H.id ? red : navy, r: 5, tip: true,
+      title: d => `${d.name}: record ${d.record} cm (${season(d.yr)})\nnew record within ${n4} years: ${pct(d.mid)} (${pct(d.lo)}–${pct(d.hi)})`})
+  ]
+})
+```
+
+```{ojs}
+r4 = rec4.find(d => d.id === H.id)
+html`<div class="qa">${md`**${H.name}**'s record is **${cm(r4.record)}** (season ${season(r4.yr)}). The chance it is beaten within ${n4} years is **${pct(r4.mid)}** (${pct(r4.lo)}–${pct(r4.hi)})${rise ? `, with +${rise} cm of sea level` : ""}. In **${rec4.filter(d => d.mid > 0.5).length} of 14** harbours a new record within ${n4} years is more likely than not. Where a freak storm set the record, as in the Baltic in October 2023, it may stand for decades. Where the record is low for how the water normally behaves, **a plan sized to "the worst we've seen" is weakest**.`}</div>`
+```
+
+### 5. What does one storm teach us? October 2023
+
+On 20–21 October 2023 an easterly storm pushed record water into the south-western Baltic: Rødbyhavn, Gedser and Fynshav all beat their records by 14–35 cm. Switch between **what the model knew the day before** and **what it learned from the storm**.
+
+```{ojs}
+viewof h5 = Inputs.radio(W.oct2023.map(o => S[sIdx.get(o.station)].name), {value: S[sIdx.get(W.oct2023[0].station)].name, label: "Harbour"})
+viewof k5 = Inputs.radio(["Before the storm", "After the storm"], {value: "Before the storm", label: "Model knowledge"})
+```
+
+```{ojs}
+o5 = W.oct2023.find(o => S[sIdx.get(o.station)].name === h5)
+s5 = S[sIdx.get(o5.station)]
+pre5 = drawsOf("pre2023", o5.station)
+post5 = drawsOf("main", o5.station)
+after = k5 === "After the storm"
+c5 = curve(after ? post5 : pre5, 2023)
+c5ref = curve(pre5, 2023)
+T5b = ci(pre5.map(d => 1 / pex(d, o5.level, 2023)))
+T5a = ci(post5.map(d => 1 / pex(d, o5.level, 2023)))
+r5b = ci(pre5.map(d => rl(d, 100, 2023)))
+r5a = ci(post5.map(d => rl(d, 100, 2023)))
+Plot.plot({
+  height: 320, marginLeft: 55, grid: true,
+  x: {type: "log", label: "Return period (years) →", tickFormat: ",", domain: [1, 1000]},
+  y: {label: "↑ Water level (cm above DVR90)"},
+  marks: [
+    after ? Plot.line(c5ref, {x: "T", y: "mid", stroke: grey, strokeDasharray: "5,4"}) : null,
+    Plot.areaY(c5, {x: "T", y1: "lo", y2: "hi", fill: after ? navy : grey, fillOpacity: 0.25}),
+    Plot.line(c5, {x: "T", y: "mid", stroke: after ? navy : "#555", strokeWidth: 2}),
+    Plot.dot(obsPoints(s5.obs.filter(o => o[0] < 2023)), {x: "T", y: "v", fill: "#333", r: 2.5}),
+    Plot.ruleY([o5.level], {stroke: red, strokeDasharray: "4,3"}),
+    Plot.text([o5.level], {y: d => d, x: 1.3, text: d => `October 2023: ${d} cm`, fill: red, dy: -8, textAnchor: "start", fontWeight: "bold"})
+  ]
+})
+```
+
+```{ojs}
+html`<div class="qa">${md`The day before the storm, the model rated ${o5.level} cm at **${h5}** (previous record ${o5.record_before} cm) as a **1-in-${d3.format(".0f")(T5b.mid)}-year** event (90% range ${yrs(T5b.lo)} to ${yrs(T5b.hi)}). **Rare, but on the map**: a planner working with the range would not have been caught off guard. After learning from the storm it is a 1-in-${d3.format(".0f")(T5a.mid)}-year event, and the 100-year level moves from ${cm(r5b.mid)} to **${cm(r5a.mid)}**. ${after ? "The dashed grey line is the curve from before the storm." : ""} One storm updates the risk picture the day after it happens, instead of a decade later.`}</div>`
+```
+
+### 6. What if experts disagree about the worst case?
+
+The tail shape decides the rarest floods, and 30 years of data can't pin it down alone. So it is a judgement call, and it should be made in the open. Compare the data-driven answer with two expert views, each refitted through the same model.
+
+```{ojs}
+viewof v6 = Inputs.radio(["Lighter tail (ξ ≈ −0.1)", "Data-driven", "Heavier tail (ξ ≈ +0.1)"], {value: "Heavier tail (ξ ≈ +0.1)", label: "Expert view"})
+```
+
+```{ojs}
+fit6 = v6.startsWith("Lighter") ? "lighter" : v6.startsWith("Heavier") ? "heavier" : "main"
+D6 = drawsOf(fit6, H.id)
+c6 = curve(D6, W.now, rise)
+c6base = curve(DH, W.now, rise)
+Plot.plot({
+  height: 300, marginLeft: 55, grid: true,
+  x: {type: "log", label: "Return period (years) →", tickFormat: ",", domain: [1, 1000]},
+  y: {label: "↑ Water level (cm above DVR90)"},
+  color: {legend: true, domain: fit6 === "main" ? ["Data-driven"] : ["Data-driven", v6], range: [navy, amber]},
+  marks: [
+    Plot.areaY(c6base, {x: "T", y1: "lo", y2: "hi", fill: navy, fillOpacity: 0.15}),
+    Plot.line(c6base, {x: "T", y: "mid", stroke: navy, strokeWidth: 2}),
+    fit6 !== "main" ? Plot.areaY(c6, {x: "T", y1: "lo", y2: "hi", fill: amber, fillOpacity: 0.15}) : null,
+    fit6 !== "main" ? Plot.line(c6, {x: "T", y: "mid", stroke: amber, strokeWidth: 2}) : null,
+    Plot.dot(obsPoints(H.obs), {x: "T", y: "v", fill: "#333", r: 2.5})
+  ]
+})
+```
+
+```{ojs}
+at6 = T => [ci(DH.map(d => rl(d, T, W.now, rise))), ci(D6.map(d => rl(d, T, W.now, rise)))]
+sgn = x => `${x >= 0 ? "+" : "−"}${d3.format(".0f")(Math.abs(x))} cm`
+d100 = at6(100)
+d1000 = at6(1000)
+html`<div class="qa">${md`${fit6 === "main" ? "This is the model's own, data-driven answer. Pick an expert view to compare." : `At **${H.name}**, the *${v6.toLowerCase()}* view moves the 100-year level from ${cm(d100[0].mid)} to **${cm(d100[1].mid)}** (${sgn(d100[1].mid - d100[0].mid)}), and the 1,000-year level, the one used for critical infrastructure, from ${cm(d1000[0].mid)} to **${cm(d1000[1].mid)}** (${sgn(d1000[1].mid - d1000[0].mid)}).`} The ordinary floods, where data are plentiful, barely move. **The rare ones move most**: that's where the judgement call sits, and the model puts it on the table instead of hiding it.`}</div>`
+```
+
+## What the planner takes away
+
+1. **Plan for the range, not the middle.** The 100-year level is an estimate, not a fact. Sizing to the top of its range is a choice the planner can now make knowingly, and price.
+2. **Sea-level rise multiplies flood frequency.** Even 20 cm makes today's 100-year flood several times more frequent in most harbours. Design heights should be tied to a sea-level scenario, not to the past.
+3. **"The worst we've seen" is not a safe level.** In several harbours a new record within ten years is more likely than not.
+4. **Update after every major storm.** A Bayesian model learns from one event the day after it happens.
+5. **A short record is no reason to wait.** Pooling across harbours gives a new gauge, or a town without one, a usable answer from the start.
+
+## What Human Intelligence brings
+
+::: {.pitch}
+**Expert knowledge in, honest numbers out.** Coastal engineers know things the data can't show: land uplift, physical limits, which sites behave alike. We put that knowledge into the model openly, as assumptions you can see and change, not in a black box.
+
+**Uncertainty you can plan with.** Every height comes with its probability. You'll know how much margin buys how much safety, and when a decision should wait for more information.
+
+**What-if, not just what-was.** Change the sea-level scenario, the protection height or the planning horizon, and see the consequence before the money is spent, as on this page.
+
+**Data you can trust, because a person checked it.** Sensor faults are found, explained and documented, not silently averaged in.
+
+**Tested against reality.** Every model is checked on data it has never seen, and we show you the result.
+
+**Yours to keep.** Open, reproducible code (Python, PyMC) and an interactive page like this one, built for your coastline, your river or your infrastructure.
+:::
+
+Planning for floods, storms, power outages or any rare event where the stakes are high and the data are few? **[Let's talk](../about.qmd)**.
+
+## Data, method and caveats
+
+- **Data:** DMI Open Data, [Oceanographic Observation API](https://www.dmi.dk/friedata/dokumentation/apis/oceanographic-observation-and-tidewater-api), sea level relative to DVR90 (`sealev_dvr`), 10-minute values from 14 DMI tide gauges, downloaded 7 December 2026. Free to use with attribution to DMI.
+- **Land uplift and sea-level rise rates:** Danish National Survey and Cadastre (KMS), [SSC2010 conference abstract 108](https://meetingorganizer.copernicus.org/SSC2010/SSC2010-108.pdf), GPS and levelling at Danish tide gauges.
+- **Water level only.** No waves, wind set-up at a particular quay, or rainfall. Flood damage also depends on terrain, which is not modelled here.
+- **Extrapolation.** About 25–30 seasons per harbour; 100- and 1,000-year levels are extrapolations, which is why the ranges are shown everywhere.
+- **Sea level as a shift.** The extra sea level in the yellow bar is added to the whole distribution; changes in storminess are not modelled. The fitted trend is a straight line over 1997–2025, used only for the coming decades.
+- **Quality rules are judgement calls.** Every exclusion and its reason is in `data/annual_maxima.csv`; two borderline Hanstholm values were kept.
+- **Reproducible:** the full code is in this repository (`fetch_dmi.py`, `build_data.py`, `model.py`, `check.py`). Results on this page come from `results/web.json` and `results/check.json`, regenerated on every run.

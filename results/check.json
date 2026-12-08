@@ -1,0 +1,19 @@
+{
+ "n_test": 134,
+ "beaten_2y": {
+  "observed": 67,
+  "expected": 67.0,
+  "p_value": 1.0
+ },
+ "beaten_10y": {
+  "observed": 12,
+  "expected": 13.4,
+  "p_value": 0.775
+ },
+ "beaten_50y": {
+  "observed": 2,
+  "expected": 2.7,
+  "p_value": 1.0
+ },
+ "q1_recomputed_max_abs_diff_cm": 0.0
+}

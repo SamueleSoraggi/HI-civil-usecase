@@ -1,0 +1,8 @@
+pymc>=5.20
+arviz>=0.20
+numpy
+pandas
+scipy
+matplotlib
+tabulate
+jupyter
