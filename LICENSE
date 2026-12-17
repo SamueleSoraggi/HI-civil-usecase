@@ -1,0 +1,25 @@
+Copyright (c) 2026 Samuele Soraggi, Human Intelligence. All rights reserved.
+
+This repository is published so that it can be read. No licence is granted.
+
+Unless stated below, all code, text, figures, analyses, designs, logos and
+other material in this repository are the property of the copyright holder.
+You may view this material on GitHub. You may NOT copy, modify, merge,
+publish, distribute, sublicense, sell, or use it, in whole or in part, for
+any purpose, commercial or not, without prior written permission.
+
+"Human Intelligence" and the HI logo identify the copyright holder's
+business and may not be used without permission.
+
+To ask for permission, contact Samuele Soraggi.
+
+THE MATERIAL IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+Third-party material
+--------------------
+The following files are NOT covered by this notice. They belong to their
+owners and are redistributed under their own licences:
+
+- Sea-level data in `data/` (except `data/README.md`): Danish Meteorological Institute (DMI) Open Data, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+Nothing in this notice restricts what those licences allow.

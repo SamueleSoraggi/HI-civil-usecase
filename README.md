@@ -79,3 +79,8 @@ Each harbour's storm-season maximum follows a generalised extreme-value distribu
 Sea level: DMI Open Data, Oceanographic Observation API (`sealev_dvr`, cm above DVR90), downloaded 7 Dec 2026. Free to use with attribution to the Danish Meteorological Institute.
 Land uplift and sea-level rise rates: Danish National Survey and Cadastre (KMS), SSC2010 conference abstract 108 (2010): GPS + levelling at ten Danish tide gauges, https://meetingorganizer.copernicus.org/SSC2010/SSC2010-108.pdf
 Map outline: Natural Earth 1:50m via the `world-atlas` package (public domain), extracted to `results/denmark.json`.
+
+
+## Licence
+
+Copyright (c) 2026 Samuele Soraggi, Human Intelligence. **All rights reserved**: no reuse without written permission. Third-party data keeps its own licence. See [LICENSE](LICENSE).
